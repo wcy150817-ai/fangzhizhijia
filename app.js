@@ -41,7 +41,59 @@
     馀: "余",
   };
 
+  const STORAGE_FILTER_KEY = "zpfz_fangzhi_filter_v1";
+  const STORAGE_BAG_KEY = "zpfz_fangzhi_bag_v1";
+
   const $ = (id) => document.getElementById(id);
+
+  function saveBagToStorage() {
+    try {
+      const ids = Array.from(state.bag.keys());
+      if (ids.length) localStorage.setItem(STORAGE_BAG_KEY, JSON.stringify(ids));
+      else localStorage.removeItem(STORAGE_BAG_KEY);
+    } catch {}
+  }
+
+  function loadBagFromStorage(rowMap) {
+    try {
+      const raw = localStorage.getItem(STORAGE_BAG_KEY);
+      if (!raw) return;
+      const ids = JSON.parse(raw);
+      if (Array.isArray(ids)) {
+        for (const id of ids) {
+          const r = rowMap.get(Number(id));
+          if (r) state.bag.set(r[0], r);
+        }
+      }
+    } catch {}
+  }
+
+  function saveFiltersToStorage() {
+    try {
+      const payload = {
+        prov: state.prov,
+        city: state.city,
+        region: state.region,
+        dynasty: state.dynasty,
+        fzType: state.fzType,
+        q: state.q,
+        sort: state.sort,
+        page: state.page,
+      };
+      const hasAny = Boolean(
+        payload.prov ||
+          payload.city ||
+          payload.region ||
+          payload.dynasty ||
+          payload.fzType ||
+          (payload.q && payload.q.trim()) ||
+          payload.sort !== "default" ||
+          payload.page > 1
+      );
+      if (hasAny) localStorage.setItem(STORAGE_FILTER_KEY, JSON.stringify(payload));
+      else localStorage.removeItem(STORAGE_FILTER_KEY);
+    } catch {}
+  }
 
   function esc(str) {
     return String(str ?? "")
@@ -158,11 +210,11 @@
     }
 
     state.filtered = out;
-    syncUrlParams();
     renderProvPills();
     renderRegionFacets();
     renderProvLore();
     renderBooks();
+    syncUrlParams();
     updateResetVisibility();
   }
 
@@ -180,9 +232,12 @@
     if (state.dynasty) sp.set("era", state.dynasty);
     if (state.fzType) sp.set("type", state.fzType);
     if (state.q) sp.set("q", state.q);
+    if (state.sort && state.sort !== "default") sp.set("sort", state.sort);
+    if (state.page > 1) sp.set("page", String(state.page));
     const qs = sp.toString();
     const newUrl = window.location.pathname + (qs ? `?${qs}` : "");
     window.history.replaceState(null, "", newUrl);
+    saveFiltersToStorage();
   }
 
   function renderProvPills() {
@@ -503,21 +558,48 @@
       )
       .join("");
 
-    // 读取 URL 初始参数（支持分享专属省县链接）
+    loadBagFromStorage(rowMap);
+    renderBagBar();
+
+    // 读取 URL 初始参数，若无 URL 参数则自动恢复上次保存的筛选与页码
     const sp = new URLSearchParams(window.location.search);
-    state.prov = sp.get("prov") || "";
-    state.city = sp.get("city") || "";
-    state.region = sp.get("region") || "";
-    state.dynasty = sp.get("era") || "";
-    state.fzType = sp.get("type") || "";
-    state.q = sp.get("q") || "";
+    const hasUrlFilter = ["prov", "city", "region", "era", "type", "q", "sort", "page"].some((k) => sp.has(k));
+
+    if (hasUrlFilter) {
+      state.prov = sp.get("prov") || "";
+      state.city = sp.get("city") || "";
+      state.region = sp.get("region") || "";
+      state.dynasty = sp.get("era") || "";
+      state.fzType = sp.get("type") || "";
+      state.q = sp.get("q") || "";
+      state.sort = sp.get("sort") || "default";
+      state.page = Math.max(1, parseInt(sp.get("page"), 10) || 1);
+    } else {
+      try {
+        const savedRaw = localStorage.getItem(STORAGE_FILTER_KEY);
+        if (savedRaw) {
+          const sv = JSON.parse(savedRaw);
+          if (sv && typeof sv === "object") {
+            state.prov = sv.prov || "";
+            state.city = sv.city || "";
+            state.region = sv.region || "";
+            state.dynasty = sv.dynasty || "";
+            state.fzType = sv.fzType || "";
+            state.q = sv.q || "";
+            state.sort = sv.sort || "default";
+            state.page = Math.max(1, parseInt(sv.page, 10) || 1);
+          }
+        }
+      } catch {}
+    }
 
     $("kwInput").value = state.q;
     $("selProv").value = state.prov;
     $("selDynasty").value = state.dynasty;
     $("selType").value = state.fzType;
+    if ($("sortSelect")) $("sortSelect").value = state.sort;
 
-    applyFilters(true);
+    applyFilters(false);
 
     // 绑定交互事件
     $("searchBtn").onclick = () => {
@@ -561,10 +643,15 @@
       state.region = "";
       state.dynasty = "";
       state.fzType = "";
+      state.sort = "default";
       $("kwInput").value = "";
       $("selProv").value = "";
       $("selDynasty").value = "";
       $("selType").value = "";
+      if ($("sortSelect")) $("sortSelect").value = "default";
+      try {
+        localStorage.removeItem(STORAGE_FILTER_KEY);
+      } catch {}
       applyFilters(true);
     };
     $("resetBtn").onclick = resetAll;
@@ -613,12 +700,14 @@
       if (state.page > 1) {
         state.page -= 1;
         renderBooks();
+        syncUrlParams();
         window.scrollTo({ top: $("bookGrid").offsetTop - 90, behavior: "smooth" });
       }
     };
     $("nextBtn").onclick = () => {
       state.page += 1;
       renderBooks();
+      syncUrlParams();
       window.scrollTo({ top: $("bookGrid").offsetTop - 90, behavior: "smooth" });
     };
 
@@ -644,6 +733,7 @@
         if (!r) return;
         if (state.bag.has(skuNum)) state.bag.delete(skuNum);
         else state.bag.set(skuNum, r);
+        saveBagToStorage();
         renderBooks();
         renderBagBar();
         return;
@@ -672,6 +762,7 @@
     };
     $("clearBagBtn").onclick = () => {
       state.bag.clear();
+      saveBagToStorage();
       renderBooks();
       renderBagBar();
     };
