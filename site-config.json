@@ -1,10 +1,8 @@
 {
-  "site_title": "古籍方志电子书目录",
-  "site_subtitle": "收录全国 5,076 部宋元明清及民国省志 · 府志 · 州志 · 县志 · 乡土志高清 PDF 电子版 · 统一 ¥9.9/部 · 百度网盘秒发",
-  "announcement": "古籍地方志电子版 ¥9.9 / 部 · 任选 3 部 ¥25 · 复制编号加微信发百度网盘链接",
-  "default_price": 9.9,
-  "show_price": true,
-  "bundle_tip": "单部 ¥9.9 · 任选 3 部仅 ¥25 · 支持同县历代旧志/整省打包 · 百度网盘秒发",
+  "site_title": "古籍方志书目索引",
+  "site_subtitle": "整理收录全国 32 省市区宋元明清及民国通志 · 府志 · 州志 · 县志 · 乡土志书目索引 · 提供人工文献代找咨询",
+  "announcement": "历代古旧地方志书目检索索引 · 登记 FZ 文献编号可委托人工核查版本卷册与代找线索",
+  "service_notice": "提供 1949 年前地方旧志版本核实与文献线索人工代找服务（不含内页逐字人名代查）",
   "site_domain": "https://fangzhi.zupufangzhi.com",
   "wechat": {
     "mode": "both",
@@ -12,7 +10,7 @@
     "wechat_name": "家谱族谱古籍资料",
     "qr_image": "./assets/wechat-qr.jpg",
     "kf_url": "",
-    "kf_button_text": "🚀 一键跳转微信在线客服",
-    "work_time": "每日 08:30 - 23:30 在线发货"
+    "kf_button_text": "💬 联系人工检索客服",
+    "work_time": "每日 08:30 - 23:30 人工检索响应"
   }
 }

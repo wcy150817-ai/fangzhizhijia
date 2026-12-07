@@ -42,30 +42,113 @@
   };
 
   const STORAGE_FILTER_KEY = "zpfz_fangzhi_filter_v1";
-  const STORAGE_BAG_KEY = "zpfz_fangzhi_bag_v1";
+  const SHARED_COOKIE_KEY = "zpfz_list_v2";
+  const SHARED_LS_KEY = "zpfz_shared_list_v2";
 
   const $ = (id) => document.getElementById(id);
 
-  function saveBagToStorage() {
+  function readSharedCookie() {
     try {
-      const ids = Array.from(state.bag.keys());
-      if (ids.length) localStorage.setItem(STORAGE_BAG_KEY, JSON.stringify(ids));
-      else localStorage.removeItem(STORAGE_BAG_KEY);
-    } catch {}
+      const m = document.cookie.match(/(?:^|;\s*)zpfz_list_v2=([^;]*)/);
+      if (!m) return null;
+      const arr = JSON.parse(decodeURIComponent(m[1]));
+      return Array.isArray(arr) ? arr : null;
+    } catch {
+      return null;
+    }
   }
 
-  function loadBagFromStorage(rowMap) {
+  function readLocalSharedMap() {
+    const map = new Map();
+    let list = [];
     try {
-      const raw = localStorage.getItem(STORAGE_BAG_KEY);
-      if (!raw) return;
-      const ids = JSON.parse(raw);
-      if (Array.isArray(ids)) {
-        for (const id of ids) {
-          const r = rowMap.get(Number(id));
-          if (r) state.bag.set(r[0], r);
+      const raw = localStorage.getItem(SHARED_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          list = parsed;
+          for (const it of parsed) {
+            if (it && it.k) {
+              map.set(String(it.k), { k: String(it.k), t: String(it.t || ""), l: String(it.l || "") });
+            }
+          }
         }
       }
     } catch {}
+    return { map, list };
+  }
+
+  function saveBagToStorage() {
+    const clean = Array.from(state.bag.values())
+      .filter((x) => x && x.k)
+      .slice(0, 30)
+      .map((x) => ({ k: String(x.k || ""), t: String(x.t || ""), l: String(x.l || "") }));
+    try {
+      localStorage.setItem(SHARED_LS_KEY, JSON.stringify(clean));
+    } catch {}
+    try {
+      const compact = clean.map((x) => ({
+        k: x.k,
+        t: x.t.slice(0, 14),
+        l: x.l.slice(0, 8),
+      }));
+      let idx = 0;
+      while (idx < compact.length && encodeURIComponent(JSON.stringify(compact)).length > 3400) {
+        compact[idx] = { k: compact[idx].k, t: compact[idx].t.slice(0, 5) };
+        idx++;
+      }
+      idx = 0;
+      while (idx < compact.length && encodeURIComponent(JSON.stringify(compact)).length > 3400) {
+        compact[idx] = { k: compact[idx].k };
+        idx++;
+      }
+      while (compact.length > 1 && encodeURIComponent(JSON.stringify(compact)).length > 3400) {
+        compact.shift();
+      }
+      const enc = encodeURIComponent(JSON.stringify(compact));
+      const host = window.location.hostname;
+      const domPart = host.endsWith("zupufangzhi.com") ? "; Domain=.zupufangzhi.com" : "";
+      document.cookie = `${SHARED_COOKIE_KEY}=${enc}; Path=/; Max-Age=2592000; SameSite=Lax${domPart}`;
+    } catch {}
+  }
+
+  function loadBagFromStorage() {
+    state.bag.clear();
+    const ck = readSharedCookie();
+    const { map, list } = readLocalSharedMap();
+    let finalArr = [];
+    if (ck === null) {
+      finalArr = list
+        .filter((it) => it && it.k)
+        .slice(0, 30)
+        .map((it) => ({ k: String(it.k), t: String(it.t || ""), l: String(it.l || "") }));
+    } else if (ck.length === 0) {
+      try {
+        localStorage.setItem(SHARED_LS_KEY, "[]");
+      } catch {}
+      finalArr = [];
+    } else {
+      const seen = new Set();
+      for (const item of ck) {
+        if (!item || !item.k) continue;
+        const k = String(item.k);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const loc = map.get(k);
+        const ckT = String(item.t || "");
+        const ckL = String(item.l || "");
+        const bestT = loc && loc.t && loc.t.length >= ckT.length ? loc.t : (ckT || k);
+        const bestL = loc && loc.l && loc.l.length >= ckL.length ? loc.l : ckL;
+        finalArr.push({ k, t: bestT, l: bestL });
+      }
+      finalArr = finalArr.slice(0, 30);
+      try {
+        localStorage.setItem(SHARED_LS_KEY, JSON.stringify(finalArr));
+      } catch {}
+    }
+    for (const it of finalArr) {
+      state.bag.set(it.k, it);
+    }
   }
 
   function saveFiltersToStorage() {
@@ -131,30 +214,6 @@
       document.execCommand("copy");
       ta.remove();
     }
-  }
-
-  function getItemPrice(r) {
-    if (r[10] && r[10] > 0) return r[10];
-    return Number(state.cfg?.default_price || 9.9);
-  }
-
-  function calcBagTotal() {
-    const items = Array.from(state.bag.values());
-    const defP = Number(state.cfg?.default_price || 9.9);
-    let stdCount = 0;
-    let customSum = 0;
-    for (const r of items) {
-      const p = getItemPrice(r);
-      if (Math.abs(p - defP) < 0.01 && Math.abs(defP - 9.9) < 0.01) {
-        stdCount += 1;
-      } else {
-        customSum += p;
-      }
-    }
-    const bundleGroups = Math.floor(stdCount / 3);
-    const rem = stdCount % 3;
-    const total = bundleGroups * 25 + rem * defP + customSum;
-    return Math.round(total * 100) / 100;
   }
 
   function stampForType(typeName) {
@@ -242,7 +301,10 @@
 
   function renderProvPills() {
     const box = $("provPills");
-    box.innerHTML = state.meta.provinces
+    const displayProvs = [...state.meta.provinces]
+      .filter((p) => p.count > 0)
+      .sort((a, b) => (Boolean(b.slug) - Boolean(a.slug)) || (b.count - a.count));
+    box.innerHTML = displayProvs
       .map((p) => {
         const active = state.prov === p.name ? "active" : "";
         return `<button type="button" class="pill-btn ${active}" data-prov="${esc(p.name)}">
@@ -311,8 +373,8 @@
       <div class="lore-badge-row">
         <div class="lore-big-seal">${esc(state.prov.slice(0, 2))}</div>
         <div style="flex:1;">
-          <div style="font-size:12px;color:var(--cinnabar);font-weight:700;">${esc(lore.alias || "历代地方志馆藏")} · 本省实藏现货 ${cnt} 部</div>
-          <h2 style="font-size:18px;margin:2px 0 4px;">${esc(state.prov)}古籍方志馆藏导览</h2>
+          <div style="font-size:12px;color:var(--cinnabar);font-weight:700;">${esc(lore.alias || "历代地方旧志索引")} · 本省收录书目 ${cnt} 部</div>
+          <h2 style="font-size:18px;margin:2px 0 4px;">${esc(state.prov)}古籍方志书目导览</h2>
           <p style="font-size:13px;color:var(--ink-mid);">${esc(lore.intro)}</p>
         </div>
       </div>
@@ -321,7 +383,7 @@
         <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
           ${lore.slug ? `<a href="${esc(lore.slug)}" class="ghost-btn" style="text-decoration:none;">进入${esc(state.prov)}独立目录页 →</a>` : ""}
           <button type="button" class="btn-wx" id="provBundleBtn" data-prov-bundle="${esc(state.prov)}">
-            📦 微信咨询【${esc(state.prov)}】同县/全省方志打包优惠
+            💬 委托代找【${esc(state.prov)}】相关地方旧志
           </button>
         </div>
       </div>
@@ -338,8 +400,8 @@
     if (state.fzType) conds.push(state.fzType);
     if (state.q) conds.push(`“${state.q}”`);
 
-    const prefix = conds.length ? `当前筛选（${conds.join(" · ")}）：` : "全馆现货目录：";
-    $("resultStatus").innerHTML = `${prefix}共找到 <strong style="color:var(--cinnabar);">${total.toLocaleString()}</strong> 部古籍方志现货`;
+    const prefix = conds.length ? `当前筛选（${conds.join(" · ")}）：` : "全部收录目录：";
+    $("resultStatus").innerHTML = `${prefix}共匹配 <strong style="color:var(--cinnabar);">${total.toLocaleString()}</strong> 部古籍方志书目`;
 
     const totalPages = Math.max(1, Math.ceil(total / state.pageSize));
     if (state.page > totalPages) state.page = totalPages;
@@ -353,9 +415,9 @@
         <div class="box-card" style="grid-column:1/-1;text-align:center;padding:36px 20px;">
           <h3 style="font-size:16px;margin-bottom:6px;">暂未匹配到完全一致的书目名称</h3>
           <p style="font-size:13px;color:var(--ink-mid);margin-bottom:14px;">
-            提示：许多县在清代或民国使用旧称（如阳新=兴国州、辛集=束鹿、周至=盩厔），或收录于上级《府志》《通志》中。建议点选【所属省份】浏览全目录，或直接加微信由掌柜为您核查库存！
+            提示：许多县在清代或民国使用旧称（如阳新=兴国州、辛集=束鹿、周至=盩厔），或收录于上级《府志》《通志》中。建议点选【所属省份】浏览全目录，或联系人工检索客服协助核查线索！
           </p>
-          <button type="button" class="btn-wx" id="emptyAskWxBtn">💬 发县名给掌柜微信帮查</button>
+          <button type="button" class="btn-wx" id="emptyAskWxBtn">💬 发县名委托人工代查目录</button>
         </div>
       `;
       return;
@@ -366,7 +428,6 @@
     const provs = state.meta.provinces;
     const types = state.meta.types;
     const fmts = state.meta.formats;
-    const showPrice = state.cfg?.show_price !== false;
 
     grid.innerHTML = slice
       .map((r) => {
@@ -381,9 +442,8 @@
         const fc = r[8];
         const sz = r[9];
         const note = r[11];
-        const price = getItemPrice(r);
         const st = stampForType(tName);
-        const inBag = state.bag.has(r[0]);
+        const inBag = state.bag.has(sku);
 
         const badges = [];
         if (loc) badges.push(`<span class="b-tag loc">📍 ${esc(loc)}</span>`);
@@ -396,20 +456,20 @@
           <div class="card-top">
             <div class="type-stamp ${st.cls}">${esc(st.txt)}</div>
             <div class="book-main">
-              <div class="book-sku">馆藏编号 ${esc(sku)}</div>
+              <div class="book-sku">索引编号 ${esc(sku)}</div>
               <h3 class="book-name">${esc(title)}</h3>
               <div class="book-badges">${badges.join("")}</div>
             </div>
           </div>
           <div class="card-foot">
             <div class="price-wrap">
-              ${showPrice ? `<span class="price-now">¥${price}</span><span class="price-old">¥39</span>` : `<span style="font-size:12.5px;color:var(--indigo);font-weight:600;">百度网盘高清现货</span>`}
+              <span class="service-tag">书目可核查</span>
             </div>
             <div class="card-btns">
               <button type="button" class="btn-bag ${inBag ? "in-bag" : ""}" data-bag-sku="${r[0]}">
-                ${inBag ? "✓ 已选" : "+ 选书"}
+                ${inBag ? "✓ 已待查" : "+ 待查"}
               </button>
-              <button type="button" class="btn-wx" data-buy-sku="${r[0]}">💬 微信获取</button>
+              <button type="button" class="btn-wx" data-buy-sku="${r[0]}">💬 委托代找</button>
             </div>
           </div>
         </article>`;
@@ -426,7 +486,6 @@
     }
     bar.classList.add("visible");
     $("bagCount").textContent = String(cnt);
-    $("bagPrice").textContent = `¥${calcBagTotal()}`;
   }
 
   async function openWechatModal(orderText) {
@@ -438,19 +497,19 @@
     const kfUrl = (wx.kf_url || "").trim();
 
     $("wxOrderPreview").textContent = orderText;
-    $("wxIdText").textContent = wx.wechat_id || "请配置微信号";
-    $("wxQrImg").src = wx.qr_image || "./assets/wechat-qr.svg";
+    $("wxIdText").textContent = wx.wechat_id || "keyokeyo456";
+    $("wxQrImg").src = wx.qr_image || "./assets/wechat-qr.jpg";
     $("wxQrImg").parentElement.style.display = (!wx.qr_image || /wechat-qr\.svg/.test(wx.qr_image)) ? "none" : "";
-    $("wxWorkTime").textContent = wx.work_time || "每日 08:30 - 23:30 极速响应发货";
+    $("wxWorkTime").textContent = wx.work_time || "每日 08:30 - 23:30 人工检索响应";
     $("wxCopiedBanner").textContent =
-      "✅ 已自动复制您选中的方志编号与书名！打开微信直接「粘贴」发送给掌柜即可秒发网盘链接。";
+      "✅ 已自动复制您选中的方志编号与书名！打开微信直接「粘贴」发送即可委托人工核查版本与代找线索。";
 
     const kfBtn = $("wxKfDirectBtn");
     const pBlock = $("wxPersonalBlock");
     if (kfUrl && (mode === "both" || mode === "kf")) {
       kfBtn.style.display = "flex";
       kfBtn.href = kfUrl;
-      kfBtn.textContent = wx.kf_button_text || "🚀 一键跳转微信在线客服窗口（直接粘贴发送）";
+      kfBtn.textContent = wx.kf_button_text || "💬 跳转微信在线咨询窗口";
     } else {
       kfBtn.style.display = "none";
     }
@@ -463,23 +522,19 @@
     const pName = state.meta.provinces[r[2]]?.name || "";
     const loc = r[3] && r[3] !== pName ? `${pName}·${r[3]}` : pName;
     const fmt = state.meta.formats[r[7]]?.name || "PDF";
-    const price = getItemPrice(r);
-    const pricePart = state.cfg?.show_price !== false ? `（¥${price}）` : "";
     return (
-      `您好！我想在方志馆获取这部古籍地方志${pricePart}：\n` +
+      `您好！我在书目索引中检索到以下地方旧志，想委托人工核查版本卷册与代找线索：\n` +
       `📖 【${sku}】《${r[1]}》\n` +
-      `📍 地区：${loc} ｜ 规格：${fmt}（${r[8]}册/件，${r[9]}）`
+      `📍 地区：${loc} ｜ 著录：${fmt}（${r[8]}册/件，${r[9]}）`
     );
   }
 
   function buildBagOrderMsg() {
     const list = Array.from(state.bag.values());
-    const lines = list.map((r, i) => `${i + 1}. 【${fmtSku(r[0])}】《${r[1]}》（${r[9]}）`);
-    const total = calcBagTotal();
+    const lines = list.map((it, i) => `${i + 1}. 【${it.k}】《${it.t}》${it.l ? "（" + it.l + "）" : ""}`);
     return (
-      `您好！我在古籍方志馆选好了以下 ${list.length} 部方志（组合价 ¥${total}）：\n` +
-      lines.join("\n") +
-      `\n请发百度网盘链接，谢谢！`
+      `您好！我在书目索引中登记了以下 ${list.length} 部待查文献，想委托人工协助核查版本卷册与代找线索：\n` +
+      lines.join("\n")
     );
   }
 
@@ -504,12 +559,12 @@
 
     // 应用站点配置文案
     if (state.cfg.site_title) {
-      document.title = `${state.cfg.site_title} — 全国历代省志·府志·州志·县志·乡土志PDF总库`;
+      document.title = `${state.cfg.site_title} — 全国历代通志·府志·州志·县志·乡土志目录查询与文献代找`;
       $("siteTitle").textContent = state.cfg.site_title;
       $("navBrandText").textContent = state.cfg.site_title;
     }
     if (state.cfg.site_subtitle) $("siteSubtitle").textContent = state.cfg.site_subtitle;
-    if (state.cfg.bundle_tip) $("footerBundleTip").textContent = state.cfg.bundle_tip;
+    if (state.cfg.service_notice && $("footerBundleTip")) $("footerBundleTip").textContent = state.cfg.service_notice;
 
     // 预构建每条记录的高速搜索串（含编号、书名、省份、地区、朝代、体裁、合订子书名）
     const provs = state.meta.provinces;
@@ -526,10 +581,14 @@
       rowMap.set(r[0], r);
     }
 
-    // 填充下拉框
+    const displayProvs = [...provs]
+      .filter((p) => p.count > 0)
+      .sort((a, b) => (Boolean(b.slug) - Boolean(a.slug)) || (b.count - a.count));
+
+    // 填充下拉框（按部数降序展示，不改变 meta.provinces 原始索引）
     $("selProv").innerHTML =
       `<option value="">全国省份 (${state.meta.total_works})</option>` +
-      provs.map((p) => `<option value="${esc(p.name)}">${esc(p.name)} (${p.count})</option>`).join("");
+      displayProvs.map((p) => `<option value="${esc(p.name)}">${esc(p.name)} (${p.count})</option>`).join("");
 
     $("selDynasty").innerHTML =
       `<option value="">全部朝代</option>` +
@@ -540,7 +599,7 @@
       types.map((t) => `<option value="${esc(t.name)}">${esc(t.name)} (${t.count})</option>`).join("");
 
     // 填充底部 32 省静态专页直达链接与首页 6 篇专栏文章
-    $("footerProvLinks").innerHTML = provs
+    $("footerProvLinks").innerHTML = displayProvs
       .filter((p) => p.slug)
       .map(
         (p) =>
@@ -558,7 +617,7 @@
       )
       .join("");
 
-    loadBagFromStorage(rowMap);
+    loadBagFromStorage();
     renderBagBar();
 
     // 读取 URL 初始参数，若无 URL 参数则自动恢复上次保存的筛选与页码
@@ -646,6 +705,7 @@
       state.sort = "default";
       $("kwInput").value = "";
       $("selProv").value = "";
+      if ($("selCity")) $("selCity").value = "";
       $("selDynasty").value = "";
       $("selType").value = "";
       if ($("sortSelect")) $("sortSelect").value = "default";
@@ -728,11 +788,18 @@
       }
       const bagBtn = e.target.closest("[data-bag-sku]");
       if (bagBtn) {
+        // Read-Before-Write：写前重读最新存储，防止移动端 bfcache 后退或跨标签旧内存冲单
+        loadBagFromStorage();
         const skuNum = Number(bagBtn.dataset.bagSku);
         const r = rowMap.get(skuNum);
         if (!r) return;
-        if (state.bag.has(skuNum)) state.bag.delete(skuNum);
-        else state.bag.set(skuNum, r);
+        const sku = fmtSku(r[0]);
+        if (state.bag.has(sku)) state.bag.delete(sku);
+        else {
+          const pName = provs[r[2]]?.name || "";
+          const loc = r[3] && r[3] !== pName ? `${pName}·${r[3]}` : pName;
+          state.bag.set(sku, { k: sku, t: r[1], l: loc });
+        }
         saveBagToStorage();
         renderBooks();
         renderBagBar();
@@ -742,23 +809,23 @@
       if (provBundle) {
         const pv = provBundle.dataset.provBundle;
         const regStr = state.city ? `·${state.city}${state.region ? state.region.replace(/^.*(?=·)/, "") : ""}` : "";
-        openWechatModal(`您好！我想咨询【${pv}${regStr}】历代古籍地方志多本 / 全套打包特惠价格。`);
+        openWechatModal(`您好！我想委托人工核查代找【${pv}${regStr}】历代地方旧志文献线索。`);
         return;
       }
       if (e.target.id === "emptyAskWxBtn") {
         openWechatModal(
-          `您好！我想查找关于「${state.prov || ""}${state.q ? " " + state.q : ""}」的古籍县志/府志，请帮我核查馆藏现货。`
+          `您好！我想查找关于「${state.prov || ""}${state.q ? " " + state.q : ""}」的古旧县志/府志目录线索，请协助核查。`
         );
       }
     });
 
     $("bundleAskBtn").onclick = () => {
-      const target = state.prov ? `【${state.prov}${state.city ? "·" + state.city : ""}】` : "同县历代旧志 / 整省";
-      openWechatModal(`您好！我想咨询${target}古籍方志电子书批量打包特惠方案。`);
+      const target = state.prov ? `【${state.prov}${state.city ? "·" + state.city : ""}】` : "同县历代旧志";
+      openWechatModal(`您好！我想委托人工核查代找${target}相关古籍方志文献线索。`);
     };
     $("fabWechatBtn").onclick = () => {
       if (state.bag.size > 0) openWechatModal(buildBagOrderMsg());
-      else openWechatModal("您好！我想在古籍方志馆咨询调阅地方志电子书及打包优惠。");
+      else openWechatModal("您好！我想咨询地方旧志目录检索与人工代找线索服务。");
     };
     $("clearBagBtn").onclick = () => {
       state.bag.clear();
@@ -767,8 +834,23 @@
       renderBagBar();
     };
     $("checkoutBagBtn").onclick = () => {
+      loadBagFromStorage();
+      renderBagBar();
       if (state.bag.size > 0) openWechatModal(buildBagOrderMsg());
     };
+
+    const refreshBagState = () => {
+      loadBagFromStorage();
+      renderBagBar();
+      if (state.meta) renderBooks();
+    };
+    window.addEventListener("pageshow", () => refreshBagState());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") refreshBagState();
+    });
+    window.addEventListener("storage", (ev) => {
+      if (!ev.key || ev.key === SHARED_LS_KEY) refreshBagState();
+    });
 
     $("closeWxModalBtn").onclick = () => $("wxBackdrop").classList.remove("open");
     $("wxBackdrop").onclick = (e) => {
